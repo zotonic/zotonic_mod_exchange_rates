@@ -25,7 +25,8 @@
     ]
 }).
 -moduledoc("
-Fetch currency exchange rates from the ECB daily XML feed and expose them
+Fetch daily exchange rates from the ECB, supplemented by Frankfurter's
+blended rates for CLP, DOP and AED. ECB rates take precedence. Access rates
 through `m_exchange_rates`, the `exchange_rates` template filter and Erlang
 functions. Enable `mod_exchange_rates` with its dependency `mod_tkvstore`.
 There are no module configuration keys or API credentials.
@@ -72,6 +73,8 @@ These data-access functions do not perform ACL checks.
 -define(BASE_CURRENCY, <<"USD">>).
 
 -define(ECB_XML_URL, "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml").
+
+-define(FRANKFURTER_URL, "https://api.frankfurter.dev/v2/rates?base=USD&quotes=CLP,DOP,AED").
 
 -export([
     start_link/1,
@@ -324,16 +327,57 @@ terminate(_Reason, _State) ->
 %% Internal functions
 %%====================================================================
 
+-spec fetch() -> #{binary() => float()}.
 fetch() ->
-    Cs = fetch_ecb(),
-    Cs#{
-        ?BASE_CURRENCY => 1.0
-    }.
+    ECB = fetch_ecb(),
+    Extra = fetch_rates(?FRANKFURTER_URL, fun frankfurter_rates/1),
+    Rates = maps:merge(Extra, ECB),
+    Rates#{?BASE_CURRENCY => 1.0}.
 
+-spec fetch_ecb() -> #{binary() => float()}.
 fetch_ecb() ->
-    fetch_ecb_data(z_url_fetch:fetch(?ECB_XML_URL, [])).
+    fetch_rates(?ECB_XML_URL, fun ecb_rates/1).
 
-fetch_ecb_data({ok, {_FinalUrl, _Hs, Size, <<"<?xml ", _/binary>> = XML}}) when Size > 0 ->
+%% A failed request or malformed response must not discard the other feed.
+-spec fetch_rates(Url, Decode) -> Rates when
+    Url :: string(),
+    Decode :: fun((binary()) -> Rates),
+    Rates :: #{binary() => float()}.
+fetch_rates(Url, Decode) ->
+    try
+        case z_url_fetch:fetch(Url, []) of
+            {ok, {_, _, _, Body}} -> Decode(Body);
+            {error, Reason} -> fetch_error(Url, Reason)
+        end
+    catch
+        Class:Error -> fetch_error(Url, {Class, Error})
+    end.
+
+fetch_error(Url, Reason) ->
+    ?LOG_WARNING(#{
+        in => zotonic_mod_exchange_rates,
+        text => <<"Fetch of exchange rates failed">>,
+        result => error,
+        reason => Reason,
+        url => Url
+    }),
+    #{}.
+
+-spec frankfurter_rates(binary()) -> #{binary() => float()}.
+frankfurter_rates(JSON) ->
+    Rates = maps:from_list([
+        {Currency, float(Rate)}
+        || #{<<"base">> := ?BASE_CURRENCY, <<"quote">> := Currency, <<"rate">> := Rate}
+            <- z_json:decode(JSON),
+           is_number(Rate), Rate > 0
+    ]),
+    case maps:with([<<"CLP">>, <<"DOP">>, <<"AED">>], Rates) of
+        Extra when map_size(Extra) > 0 -> Extra;
+        _ -> fetch_error(?FRANKFURTER_URL, no_valid_rates)
+    end.
+
+-spec ecb_rates(binary()) -> #{binary() => float()}.
+ecb_rates(XML) ->
     case z_html_parse:parse(XML, #{ mode => xml }) of
         {ok, {<<"gesmes:Envelope">>, _Args, EnvelopeNodes}} ->
             {value, {<<"Cube">>, _, Cubes}} = lists:keysearch(<<"Cube">>, 1, EnvelopeNodes),
@@ -367,26 +411,5 @@ fetch_ecb_data({ok, {_FinalUrl, _Hs, Size, <<"<?xml ", _/binary>> = XML}}) when 
                         })
             end;
         _ ->
-            ecb_xml_error(XML)
-    end;
-fetch_ecb_data(Other) ->
-    ?LOG_WARNING(#{
-        in => zotonic_mod_exchange_rates,
-        text => <<"Fetch of ECB data failed">>,
-        result => error,
-        reason => Other,
-        url => ?ECB_XML_URL
-    }),
-    #{}.
-
-ecb_xml_error(XML) ->
-    ?LOG_WARNING(#{
-        in => zotonic_mod_exchange_rates,
-        text => <<"Unexpected XML structure in ECB data">>,
-        result => error,
-        reason => xml,
-        xml => XML,
-        url => ?ECB_XML_URL
-    }),
-    #{}.
-
+            fetch_error(?ECB_XML_URL, invalid_xml)
+    end.
