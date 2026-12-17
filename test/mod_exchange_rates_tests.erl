@@ -14,6 +14,17 @@
     "{\"base\":\"USD\",\"quote\":\"GBP\",\"rate\":0.8}"
     "]">>).
 
+-define(QUOTES, "AED,ALL,BHD,BSD,CLP,COP,DOP,DZD,GEL,LKR,MAD,NGN,OMR,PYG,SAR,TTD,XOF").
+
+supplemental_rates_test() ->
+    Codes = binary:split(<<?QUOTES>>, <<",">>, [global]),
+    JSON = z_json:encode([
+        #{<<"base">> => <<"USD">>, <<"quote">> => Code, <<"rate">> => 2}
+        || Code <- Codes
+    ]),
+    Expected = maps:from_keys(Codes, 2.0),
+    ?assertEqual(Expected#{<<"USD">> => 1.0}, fetch({error, timeout}, JSON)).
+
 ecb_precedence_test() ->
     ?assertEqual(#{
         <<"USD">> => 1.0, <<"EUR">> => 0.8, <<"AED">> => 3.6,
@@ -44,7 +55,7 @@ fetch(ECB, Extra) ->
     try
         meck:expect(z_url_fetch, fetch, fun
             ("https://www.ecb.europa.eu/" ++ _ = Url, _) -> response(Url, ECB);
-            ("https://api.frankfurter.dev/v2/rates?base=USD&quotes=CLP,DOP,AED" = Url, _) ->
+            ("https://api.frankfurter.dev/v2/rates?base=USD&quotes=" ?QUOTES = Url, _) ->
                 response(Url, Extra)
         end),
         Rates = mod_exchange_rates:fetch(),

@@ -26,7 +26,7 @@
 }).
 -moduledoc("
 Fetch daily exchange rates from the ECB, supplemented by Frankfurter's
-blended rates for CLP, DOP and AED. ECB rates take precedence. Access rates
+blended rates for additional currencies. ECB rates take precedence. Access rates
 through `m_exchange_rates`, the `exchange_rates` template filter and Erlang
 functions. Enable `mod_exchange_rates` with its dependency `mod_tkvstore`.
 There are no module configuration keys or API credentials.
@@ -74,7 +74,8 @@ These data-access functions do not perform ACL checks.
 
 -define(ECB_XML_URL, "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml").
 
--define(FRANKFURTER_URL, "https://api.frankfurter.dev/v2/rates?base=USD&quotes=CLP,DOP,AED").
+-define(FRANKFURTER_QUOTES, "AED,ALL,BHD,BSD,CLP,COP,DOP,DZD,GEL,LKR,MAD,NGN,OMR,PYG,SAR,TTD,XOF").
+-define(FRANKFURTER_URL, "https://api.frankfurter.dev/v2/rates?base=USD&quotes=" ?FRANKFURTER_QUOTES).
 
 -export([
     start_link/1,
@@ -371,7 +372,8 @@ frankfurter_rates(JSON) ->
             <- z_json:decode(JSON),
            is_number(Rate), Rate > 0
     ]),
-    case maps:with([<<"CLP">>, <<"DOP">>, <<"AED">>], Rates) of
+    Quotes = binary:split(<<?FRANKFURTER_QUOTES>>, <<",">>, [global]),
+    case maps:with(Quotes, Rates) of
         Extra when map_size(Extra) > 0 -> Extra;
         _ -> fetch_error(?FRANKFURTER_URL, no_valid_rates)
     end.
